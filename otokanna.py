@@ -1,0 +1,183 @@
+"""音カンナ (otokanna)  Copyright (c) 2026 Sonografica  MIT License (LICENSE.txt)
+
+AI生成曲の高域 8-16 kHz に出る、細く飛び出した「鳴りっぱなしの音」だけを下げます。
+曲ごとの周波数の山に滑らかな線を引き、線より上に出た分だけを線まで下げます（線より下は触りません）。
+
+  線     = 約1.3 Hz 刻みのスペクトルの、周囲 +-300 Hz の85パーセンタイル → 平滑化（sigma 250 Hz）
+  1回目  = 曲全体（音の大きい30 %のフレーム、線 +0.3 dB）
+  2回目  = 20秒ごと（一部だけで鳴る音用、線 +2 dB）
+  カット = 直線位相FIR（前後の時間ずれなし）
+  仕上げ = 元の音が静かな所では引かない（打つ音の前後に「シャー」がにじまないように）
+
+使い方:  python otokanna.py 入力.wav [出力.wav] [--line-db 0] [--amount 1]
+  出力を省くと「入力_clean.wav」。元のファイルは変更しません。
+  --line-db  線の高さ。-2 でもっと取る、+2 で控えめ
+  --amount   効き具合 0-1。0.6 なら 60 %
+"""
+import argparse, os, sys
+import numpy as np
+import soundfile as sf
+from scipy import fft as sfft
+from scipy.ndimage import gaussian_filter1d, rank_filter
+from scipy.signal import convolve2d, istft, oaconvolve, stft
+
+N, TAPS, M = 32768, 65537, 131072
+LINE_LO, LINE_HI, WHOLE_MARGIN, SEC_MARGIN, MAX_CUT = 7800, 16400, 0.3, 2.0, 24.0
+WIN = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N) / N)
+HT = (TAPS - 1) // 2
+FIRWIN = 0.5 + 0.5 * np.cos(np.pi * np.arange(-HT, HT + 1) / HT)
+
+
+def spectrum(x, k0, k1, loud):
+    nf = (len(x) - N) // (N // 2) + 1
+    P = np.empty((nf, k1 - k0)); tot = np.empty(nf)
+    for i in range(nf):
+        X = sfft.rfft(x[i * N // 2:i * N // 2 + N] * WIN)
+        p = X.real ** 2 + X.imag ** 2
+        P[i] = p[k0:k1]; tot[i] = p[1:N // 2].sum()
+    if loud:
+        P = P[tot >= np.sort(tot)[int(0.7 * nf)]]
+    return P.mean(axis=0)
+
+
+def draw_line(d, df, margin):
+    size = 2 * int(300 / df) + 1
+    p = rank_filter(d, int(size * 0.85), size=size, mode="reflect")
+    return gaussian_filter1d(p, 250 / df, mode="reflect", truncate=4) + margin
+
+
+def fir(g, k0):
+    lin = np.ones(N // 2 + 1)
+    lin[k0:k0 + len(g)] = 10 ** (g / 20)
+    H = np.interp(np.arange(M // 2 + 1) * (N / M), np.arange(N // 2 + 1), lin)
+    h = sfft.irfft(H, M)
+    return np.roll(h, HT)[:TAPS] * FIRWIN
+
+
+def cut(x, g, k0):
+    h = fir(g, k0)
+    return np.stack([oaconvolve(c, h, mode="same") for c in x.T], axis=1) if x.ndim > 1 else oaconvolve(x, h, mode="same")
+
+
+def solve_gain(m, fs, margin, loud, its):
+    df = fs / N
+    k0, k1 = int(6000 / df), min(N // 2, int(np.ceil(18200 / df)))
+    db = lambda p: 10 * np.log10(p + 1e-20)
+    d0 = d = db(spectrum(m, k0, k1, loud))
+    c = draw_line(d0, df, margin)
+    f = (np.arange(k0, k1)) * df
+    w = np.clip(np.minimum((f - LINE_LO) / 300, (LINE_HI - f) / 300), 0, 1)
+    sel = (d0 > c) & (w > 0)
+    if not sel.any():
+        return None
+    g = np.zeros(k1 - k0)
+    for it in range(its):
+        if it:
+            d = db(spectrum(cut(m, g, k0), k0, k1, loud))
+        g[sel] = np.clip(g[sel] - (d - c)[sel] * w[sel], -MAX_CUT, 0)
+    return g, k0
+
+
+def line_ceiling(x, fs, line_db=0.0, amount=1.0):
+    """x: (n, 2) float -> (y, log)"""
+    n = len(x)
+    if amount <= 0 or n < 4 * N or fs / 2 < LINE_HI:
+        return x, {"applied": False}
+    log = {"applied": True}
+    y = x
+    s = solve_gain(x.mean(axis=1), fs, WHOLE_MARGIN + line_db, True, 4)
+    if s:
+        g = s[0] * amount
+        y = cut(x, g, s[1])
+        log["deepest_whole"] = [{"hz": int(round((k + s[1]) * fs / N)), "db": round(float(g[k]), 1)}
+                                for k in _peaks(-g, int(60 / (fs / N)))[:10]]
+    W, pad = 20 * fs, 2 * fs
+    out = np.zeros_like(x); ww = np.zeros(n)
+    for a in range(-W // 2, n, W // 2):
+        i0, i1 = max(a, 0), min(a + W, n)
+        if i1 - i0 < fs:
+            continue
+        z = y[i0:i1]
+        if i1 - i0 > 8 * fs and np.abs(z).max() > 0.01:
+            p0, p1 = max(i0 - pad, 0), min(i1 + pad, n)
+            s = solve_gain(y[p0:p1].mean(axis=1), fs, SEC_MARGIN + line_db, False, 2)
+            if s:
+                e0, e1 = max(p0, i0 - TAPS), min(p1, i1 + TAPS)
+                z = cut(y[e0:e1], s[0] * amount, s[1])[i0 - e0:i1 - e0]
+        w = 0.5 - 0.5 * np.cos(2 * np.pi * (np.arange(i0, i1) - a) / W)
+        out[i0:i1] += z * w[:, None]; ww[i0:i1] += w
+    ok = ww > 1e-6
+    out[ok] /= ww[ok, None]; out[~ok] = y[~ok]
+    return keep_quiet(x, out, fs), log
+
+
+def keep_quiet(x, y, fs):
+    """引いた分 (x - y) を、その瞬間に元の音がある所だけに使う。元が静かな所は元のまま残す"""
+    w = 512 * max(1, round(fs / 48000)); hop = w // 4
+    pad, step = 32 * w, 1024 * w
+    out = np.empty_like(x); tiny = 1e-20
+    kern = np.ones((5, 1)) / 5
+    for a in range(0, len(x), step):
+        p0, p1 = max(a - pad, 0), min(a + step + pad, len(x))
+        for c in range(x.shape[1]):
+            s = x[p0:p1, c]; d = s - y[p0:p1, c]
+            S = stft(s, fs, nperseg=w, noverlap=w - hop)[2]
+            D = stft(d, fs, nperseg=w, noverlap=w - hop)[2]
+            ps = convolve2d(np.abs(S) ** 2, kern, "same"); pd = convolve2d(np.abs(D) ** 2, kern, "same")
+            g = np.clip((ps / (pd + tiny) - 1) / 3, 0, 1)      # 元 <= 引く分 -> 0、元が 6 dB 以上大きい -> 1
+            e = istft(D * g, fs, nperseg=w, noverlap=w - hop)[1][:p1 - p0]
+            q = min(step, len(x) - a)
+            out[a:a + q, c] = (s - e)[a - p0:a - p0 + q]
+    return out
+
+
+def _peaks(v, gap):
+    v = v.copy(); r = []
+    while v.max() > 1 and len(r) < 10:
+        k = int(v.argmax()); r.append(k); v[max(0, k - gap):k + gap + 1] = 0
+    return r
+
+
+def spikes(x, fs):
+    """(number of bins groups above the line + 2 dB at 8-16 kHz, loud 30 %; 8-16 kHz level dB)"""
+    df = fs / N
+    k0, k1 = int(6000 / df), min(N // 2, int(np.ceil(18200 / df)))
+    d = 10 * np.log10(spectrum(x.mean(axis=1), k0, k1, True) + 1e-20)
+    f = np.arange(k0, k1) * df
+    b = (f >= 8000) & (f < 16000)
+    over = (d - draw_line(d, df, 0)) * b
+    return len([1 for i in range(1, len(over) - 1) if over[i] > 2 and over[i] >= over[i - 1] and over[i] > over[i + 1]]), \
+        10 * np.log10((10 ** (d[b] / 10)).sum())
+
+
+def main():
+    ap = argparse.ArgumentParser(description="音カンナ: 8-16 kHz の細い飛び出しだけを下げる")
+    ap.add_argument("inp", help="入力 (WAV / FLAC / MP3)")
+    ap.add_argument("out", nargs="?", help="出力 WAV (省略すると 入力_clean.wav)")
+    ap.add_argument("--line-db", type=float, default=0.0, help="線の高さ dB (-2 = もっと取る, +2 = 控えめ)")
+    ap.add_argument("--amount", type=float, default=1.0, help="効き具合 0-1")
+    a = ap.parse_args()
+    if not 0 <= a.amount <= 1:
+        ap.error("--amount は 0 から 1 の間にしてください")
+    out = a.out or os.path.splitext(a.inp)[0] + "_clean.wav"
+    if not out.lower().endswith(".wav"):
+        ap.error("出力の名前は .wav にしてください")
+    if not os.path.isfile(a.inp):
+        ap.error(f"入力が見つかりません: {a.inp}")
+    if os.path.realpath(a.inp) == os.path.realpath(out):
+        ap.error("入力と出力が同じファイルです。別の名前にしてください")
+    x, fs = sf.read(a.inp, dtype="float64", always_2d=True)
+    y, log = line_ceiling(x, fs, a.line_db, a.amount)
+    if not log["applied"]:
+        print("処理しませんでした（3秒以上・32.8 kHz を超えるサンプルレートの音源が必要です）")
+        return 1
+    (n0, l0), (n1, l1) = spikes(x, fs), spikes(y, fs)
+    sf.write(out, y.astype(np.float32), fs, subtype="FLOAT")
+    print(f"飛び出し {n0} 本 → {n1} 本 / 8-16 kHz 全体の変化 {l1 - l0:+.2f} dB")
+    print("いちばん下げた所: " + (", ".join(f"{p['hz']} Hz {p['db']} dB" for p in log.get("deepest_whole", [])[:5]) or "なし"))
+    print(f"書き出し: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
