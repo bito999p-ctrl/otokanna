@@ -1,5 +1,7 @@
 # 音カンナ (otokanna)
 
+[English](README.en.md)
+
 **Sunoの曲の、キンキン気になる音だけを狙って消します。音色には、なるべく影響を与えません。**
 
 ## 使い方: エージェントに読ませる
@@ -37,6 +39,8 @@ Sunoで作った曲の高いところには、「キンキン」「シャリシ�
 3. Windows は、曲のファイルを `drop_wav_here.bat` に重ねて落とす（まとめて複数でもOK。名前に `&` が入った曲は、先に名前を変えてください）。
    コマンドなら `python otokanna.py 曲.wav`
 
+表示は、日本語のパソコンなら日本語、それ以外は英語です。`--lang ja` / `--lang en` で選べます。
+
 WAV / FLAC / MP3 を読めます。同じ場所に「曲_clean.wav」（32bit float）ができます。もう一度かけると上書きされます。
 4分の曲で2分くらいかかります（パソコンによります）。
 
@@ -66,8 +70,3 @@ Macは `python` を `python3` に読みかえてください。確認したの�
 
 [MIT License](LICENSE.txt)。無料で、売る曲にも、依頼されたマスタリングにも、改造や配り直しにも使えます。
 配り直すときは `LICENSE.txt` を一緒に入れてください。無保証です。処理した曲にクレジットは要りません。
-
----
-
-**English**: Give your coding agent this URL and say "read this and run it on my song"; the steps are in [AGENTS.md](AGENTS.md). *Otokanna* ("sound plane", after the Japanese wood plane that shaves off only what sticks out) is a small Python tool for songs made with Suno. It removes the ringing, shrill tones and leaves the timbre as untouched as possible. It draws a smooth line over the 8–16 kHz spectrum of each song and pulls down only the narrow, constantly ringing tones that stick out above it. It subtracts only where the source has energy, so the linear-phase filter does not smear hiss into quiet gaps.
-`pip install -r requirements.txt`, then `python otokanna.py song.wav` writes `song_clean.wav`. Tested on Windows 11 only.

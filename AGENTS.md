@@ -2,7 +2,7 @@
 
 Sunoの曲の、キンキン・シャリシャリと鳴りっぱなしの細い音だけを下げる道具です。音色にはなるべく影響を与えません。
 持ち主に「この曲に音カンナをかけて」と頼まれたら、この順に進めてください。
-*(For agents: follow these steps in order. Reply to the user in their language.)*
+*(English version: [AGENTS.en.md](AGENTS.en.md). Reply to the user in their language.)*
 
 ## 1. 用意（最初の1回だけ）
 
@@ -26,6 +26,7 @@ PY otokanna.py "曲.wav" "曲_clean.wav"
 - **同じ名前の出力があると上書きする。** 先に確かめて、あれば `曲_clean2.wav` のように別の名前にする。
 - 4分の曲で2分くらいかかる。途中で止めない。
 - Windowsで日本語の表示が崩れるときは、環境変数 `PYTHONUTF8=1` を付ける。
+- 表示の言葉は `--lang ja` / `--lang en` で選べる。省くとパソコンの設定に合わせる。
 - 曲が決まっていなければ、どの曲か聞く。対象は Suno で作った曲の 2ミックス（v6.1 の曲にもすすめてよい）。ステム分けやマスタリングをするなら、その前にかける。
 
 ## 3. 伝える

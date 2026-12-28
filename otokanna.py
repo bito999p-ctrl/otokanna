@@ -13,6 +13,11 @@ Sunoの曲の高域 8-16 kHz に出る、細く飛び出した「鳴りっぱな
   出力を省くと「入力_clean.wav」。元のファイルは変更しません。
   --line-db  線の高さ。-2 でもっと取る、+2 で控えめ
   --amount   効き具合 0-1。0.6 なら 60 %
+  --lang     表示の言葉 ja / en。省くとパソコンの設定に合わせる
+
+English: lowers only the narrow, constantly ringing tones that stick out of a smooth line at 8-16 kHz in Suno songs.
+  python otokanna.py input.wav [output.wav] [--line-db 0] [--amount 1] [--lang en]
+  Writes input_clean.wav and never changes the input. --line-db -2 takes more, +2 takes less. See README.en.md.
 """
 import argparse, os, sys
 import numpy as np
@@ -150,32 +155,73 @@ def spikes(x, fs):
         10 * np.log10((10 ** (d[b] / 10)).sum())
 
 
+TEXT = {
+    "ja": {
+        "desc": "音カンナ: 8-16 kHz の細い飛び出しだけを下げる",
+        "inp": "入力 (WAV / FLAC / MP3)", "out": "出力 WAV (省略すると 入力_clean.wav)",
+        "line": "線の高さ dB (-2 = もっと取る, +2 = 控えめ)", "amount": "効き具合 0-1", "lang": "表示の言葉",
+        "bad_amount": "--amount は 0 から 1 の間にしてください", "bad_out": "出力の名前は .wav にしてください",
+        "missing": "入力が見つかりません: {}", "same": "入力と出力が同じファイルです。別の名前にしてください",
+        "skipped": "処理しませんでした（3秒以上・32.8 kHz を超えるサンプルレートの音源が必要です）",
+        "count": "飛び出し {} 本 → {} 本 / 8-16 kHz 全体の変化 {:+.2f} dB",
+        "deepest": "いちばん下げた所: ", "none": "なし", "wrote": "書き出し: {}"},
+    "en": {
+        "desc": "otokanna: lowers only the narrow tones that stick out at 8-16 kHz",
+        "inp": "input (WAV / FLAC / MP3)", "out": "output WAV (default: input_clean.wav)",
+        "line": "height of the line in dB (-2 = take more, +2 = take less)", "amount": "strength 0-1", "lang": "display language",
+        "bad_amount": "--amount must be between 0 and 1", "bad_out": "the output name must end in .wav",
+        "missing": "input not found: {}", "same": "input and output are the same file; choose another name",
+        "skipped": "Nothing was done (the audio must be at least 3 seconds long, with a sample rate above 32.8 kHz)",
+        "count": "Tones sticking out: {} -> {} / overall 8-16 kHz change {:+.2f} dB",
+        "deepest": "Deepest cuts: ", "none": "none", "wrote": "Wrote: {}"},
+}
+
+
+def pick_lang(argv):
+    """--lang があればそれ、なければパソコンの設定（日本語以外は英語）"""
+    for i, v in enumerate(argv):
+        if v == "--lang" and i + 1 < len(argv):
+            return argv[i + 1] if argv[i + 1] in TEXT else "en"
+        if v.startswith("--lang="):
+            return v[7:] if v[7:] in TEXT else "en"
+    if sys.platform == "win32":
+        import ctypes
+        return "ja" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x11 else "en"
+    v = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+    return "ja" if v.lower().startswith("ja") else "en"
+
+
 def main():
-    ap = argparse.ArgumentParser(description="音カンナ: 8-16 kHz の細い飛び出しだけを下げる")
-    ap.add_argument("inp", help="入力 (WAV / FLAC / MP3)")
-    ap.add_argument("out", nargs="?", help="出力 WAV (省略すると 入力_clean.wav)")
-    ap.add_argument("--line-db", type=float, default=0.0, help="線の高さ dB (-2 = もっと取る, +2 = 控えめ)")
-    ap.add_argument("--amount", type=float, default=1.0, help="効き具合 0-1")
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(errors="replace")     # 表示できない文字があっても止まらない
+    t = TEXT[pick_lang(sys.argv[1:])]
+    ap = argparse.ArgumentParser(description=t["desc"])
+    ap.add_argument("inp", help=t["inp"])
+    ap.add_argument("out", nargs="?", help=t["out"])
+    ap.add_argument("--line-db", type=float, default=0.0, help=t["line"])
+    ap.add_argument("--amount", type=float, default=1.0, help=t["amount"])
+    ap.add_argument("--lang", choices=list(TEXT), help=t["lang"])
     a = ap.parse_args()
     if not 0 <= a.amount <= 1:
-        ap.error("--amount は 0 から 1 の間にしてください")
+        ap.error(t["bad_amount"])
     out = a.out or os.path.splitext(a.inp)[0] + "_clean.wav"
     if not out.lower().endswith(".wav"):
-        ap.error("出力の名前は .wav にしてください")
+        ap.error(t["bad_out"])
     if not os.path.isfile(a.inp):
-        ap.error(f"入力が見つかりません: {a.inp}")
+        ap.error(t["missing"].format(a.inp))
     if os.path.realpath(a.inp) == os.path.realpath(out):
-        ap.error("入力と出力が同じファイルです。別の名前にしてください")
+        ap.error(t["same"])
     x, fs = sf.read(a.inp, dtype="float64", always_2d=True)
     y, log = line_ceiling(x, fs, a.line_db, a.amount)
     if not log["applied"]:
-        print("処理しませんでした（3秒以上・32.8 kHz を超えるサンプルレートの音源が必要です）")
+        print(t["skipped"])
         return 1
     (n0, l0), (n1, l1) = spikes(x, fs), spikes(y, fs)
     sf.write(out, y.astype(np.float32), fs, subtype="FLOAT")
-    print(f"飛び出し {n0} 本 → {n1} 本 / 8-16 kHz 全体の変化 {l1 - l0:+.2f} dB")
-    print("いちばん下げた所: " + (", ".join(f"{p['hz']} Hz {p['db']} dB" for p in log.get("deepest_whole", [])[:5]) or "なし"))
-    print(f"書き出し: {out}")
+    print(t["count"].format(n0, n1, l1 - l0))
+    print(t["deepest"] + (", ".join(f"{p['hz']} Hz {p['db']} dB" for p in log.get("deepest_whole", [])[:5]) or t["none"]))
+    print(t["wrote"].format(out))
     return 0
 
 
